@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AI スクラムマスター</title>
+  <!-- Microsoft Teams JS SDK — initializes only when running inside Teams -->
+  <script src="https://res.cdn.office.net/teams-js/2.22.0/js/MicrosoftTeams.min.js"></script>
   <style>
     :root {
       --accent: #6264a7; /* Teams purple */
@@ -396,9 +398,53 @@ window.startScrum = async function() {
 
 function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
 
+/* ---- Microsoft Teams integration ---- */
+async function initTeams() {
+  if (typeof microsoftTeams === "undefined") return;
+  try {
+    await microsoftTeams.app.initialize();
+    const ctx = await microsoftTeams.app.getContext();
+
+    // Apply Teams theme
+    const theme = ctx.app?.theme ?? "default";
+    if (theme === "dark") {
+      const s = document.documentElement.style;
+      s.setProperty("--bg", "#1f1f1f");
+      s.setProperty("--surface", "#2d2d2d");
+      s.setProperty("--text", "#ffffff");
+      s.setProperty("--muted", "#a0a0a0");
+      s.setProperty("--rule", "#3d3d3d");
+    } else if (theme === "contrast") {
+      const s = document.documentElement.style;
+      s.setProperty("--bg", "#000000");
+      s.setProperty("--surface", "#000000");
+      s.setProperty("--text", "#ffffff");
+      s.setProperty("--rule", "#ffffff");
+    }
+
+    // Show Teams user name in header
+    const name = ctx.user?.displayName;
+    if (name) {
+      const h1 = document.querySelector("#header h1");
+      if (h1) h1.textContent = `🤖 AI スクラムマスター`;
+    }
+
+    // Register theme-change listener
+    microsoftTeams.app.registerOnThemeChangeHandler(newTheme => {
+      // simplest: reload to re-apply
+      if (newTheme !== theme) location.reload();
+    });
+
+    microsoftTeams.app.notifySuccess();
+  } catch (e) {
+    console.info("Teams SDK unavailable:", e.message);
+  }
+}
+
 /* ---- boot ---- */
 loadAgenda();
 initPresenter();
+initTeams();
 </script>
 </body>
 </html>

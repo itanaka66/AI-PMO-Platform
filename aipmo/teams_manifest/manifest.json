@@ -2,7 +2,7 @@
   "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.17/MicrosoftTeams.schema.json",
   "manifestVersion": "1.17",
   "version": "1.0.0",
-  "id": "ai-pmo-scrum-master",
+  "id": "688de4d7-f22b-4dfb-880b-dc031bf9b7bf",
   "developer": {
     "name": "AI PMO",
     "websiteUrl": "https://YOUR_AIPMO_HOST",
@@ -28,7 +28,7 @@
       "name": "デイリースクラム",
       "contentUrl": "https://YOUR_AIPMO_HOST/scrum",
       "websiteUrl": "https://YOUR_AIPMO_HOST/scrum",
-      "scopes": ["personal", "team"]
+      "scopes": ["personal"]
     }
   ],
   "configurableTabs": [],
@@ -38,6 +38,7 @@
   "permissions": ["identity", "messageTeamMembers"],
   "validDomains": [
     "YOUR_AIPMO_HOST",
-    "cdn.perxona.ai"
+    "cdn.perxona.ai",
+    "res.cdn.office.net"
   ]
 }

@@ -43,7 +43,13 @@ def mount_scrum_routes(
             STATIC_DIR / "scrum.html",
             headers={
                 "X-Frame-Options": "ALLOWALL",
-                "Content-Security-Policy": "frame-ancestors *",
+                "Content-Security-Policy": (
+                    "frame-ancestors 'self' "
+                    "https://teams.microsoft.com "
+                    "https://*.teams.microsoft.com "
+                    "https://*.skype.com "
+                    "https://*.microsoft.com"
+                ),
             },
         )
 
