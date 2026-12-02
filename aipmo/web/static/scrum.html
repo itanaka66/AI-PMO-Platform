@@ -179,6 +179,58 @@
       font-size: 13px;
       color: #c50f1f;
     }
+
+    /* ---- member update panel ---- */
+    #update-panel {
+      display: none;
+      background: var(--surface);
+      border: 1.5px solid var(--accent);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      animation: fadeIn .2s ease;
+    }
+    @keyframes fadeIn { from { opacity:0; transform:translateY(-4px) } to { opacity:1; transform:none } }
+    #update-panel textarea {
+      width: 100%;
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+      padding: 8px;
+      font-size: 14px;
+      font-family: inherit;
+      resize: vertical;
+      min-height: 72px;
+      outline: none;
+      box-sizing: border-box;
+    }
+    #update-panel textarea:focus { border-color: var(--accent); }
+    .update-btn {
+      font-size: 13px;
+      padding: 6px 14px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .update-btn-skip   { background: transparent; border: 1px solid var(--rule); color: var(--muted); }
+    .update-btn-submit { background: var(--accent); border: none; color: #fff; }
+
+    /* ---- changes summary ---- */
+    #changes-panel {
+      display: none;
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 10px 14px;
+      font-size: 13px;
+    }
+
+    /* ---- next actions panel ---- */
+    #plan-panel {
+      display: none;
+      background: #eef2ff;
+      border: 1px solid var(--accent);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+    }
+    #plan-text { font-size: 14px; line-height: 1.8; white-space: pre-wrap; }
   </style>
 </head>
 <body>
@@ -215,7 +267,31 @@
       <div id="speech-text">「スクラムを開始」ボタンを押してください。</div>
     </div>
 
+    <!-- メンバー更新入力パネル -->
+    <div id="update-panel">
+      <div id="update-title" style="font-size:12px;font-weight:600;color:var(--accent);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px">更新を入力</div>
+      <textarea id="update-input" placeholder="例: 要件定義は完了しました。画面設計に着手します。ブロッカーはありません。"></textarea>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
+        <span style="font-size:11px;color:var(--muted)">空欄の場合はスキップ</span>
+        <div style="display:flex;gap:6px">
+          <button class="update-btn update-btn-skip"   onclick="resolveUpdate(null)">スキップ</button>
+          <button class="update-btn update-btn-submit" onclick="submitUpdate()">送信</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 変更確認パネル -->
+    <div id="changes-panel">
+      <div id="changes-list"></div>
+    </div>
+
     <div id="agenda"></div>
+
+    <!-- AI PMO 翌日アクション -->
+    <div id="plan-panel">
+      <div style="font-size:12px;font-weight:600;color:var(--accent);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px">明日のアクション（AI PMO）</div>
+      <div id="plan-text"></div>
+    </div>
   </div>
 
 </div>
@@ -239,6 +315,12 @@ async function loadAgenda() {
     document.getElementById("pct-bar").style.width = agenda.wbs_percent + "%";
     document.getElementById("pct-label").textContent =
       `完了 ${agenda.done} / ${agenda.total} タスク`;
+
+    // 前日の AI PMO 分析があればスクラム前に表示
+    if (agenda.next_actions) {
+      document.getElementById("plan-text").textContent = agenda.next_actions;
+      document.getElementById("plan-panel").style.display = "";
+    }
 
     buildAgendaUI();
   } catch (e) {
@@ -342,6 +424,94 @@ async function speak(text) {
   }
 }
 
+/* ---- Member update input ---- */
+let _resolveUpdate = null;
+let _todayUpdates  = [];   // {member, text, changes[]}
+
+function promptMemberUpdate(memberName) {
+  return new Promise(resolve => {
+    _resolveUpdate = resolve;
+    document.getElementById("update-title").textContent = memberName + " さんの更新を入力";
+    document.getElementById("update-input").value = "";
+    document.getElementById("update-panel").style.display = "";
+    document.getElementById("update-input").focus();
+  });
+}
+
+window.resolveUpdate = function(value) {
+  document.getElementById("update-panel").style.display = "none";
+  if (_resolveUpdate) { _resolveUpdate(value); _resolveUpdate = null; }
+};
+
+window.submitUpdate = function() {
+  const v = document.getElementById("update-input").value.trim();
+  resolveUpdate(v || null);
+};
+
+// Ctrl+Enter で送信
+document.getElementById("update-input").addEventListener("keydown", e => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submitUpdate();
+});
+
+const STATUS_LABEL = { done: "完了", in_progress: "進行中", blocked: "ブロック中", todo: "未着手" };
+
+function showChanges(changes) {
+  const panel = document.getElementById("changes-panel");
+  const list  = document.getElementById("changes-list");
+  if (!changes || !changes.length) { panel.style.display = "none"; return; }
+
+  list.innerHTML = changes.map(c =>
+    `<div style="padding:4px 0">✓ <strong>${c.node_name}</strong>: `
+    + `<span style="color:var(--muted)">${STATUS_LABEL[c.old_status] || c.old_status}</span>`
+    + ` → <span style="color:var(--ok);font-weight:600">${STATUS_LABEL[c.new_status] || c.new_status}</span></div>`
+  ).join("");
+  panel.style.display = "";
+  setTimeout(() => { panel.style.display = "none"; }, 5000);
+}
+
+async function collectMemberUpdate(member) {
+  const text = await promptMemberUpdate(member);
+  if (!text) return null;
+
+  try {
+    const r = await fetch("/api/scrum/member-update", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ member, text }),
+    });
+    if (!r.ok) return null;
+    const result = await r.json();
+    showChanges(result.changes || []);
+    if (result.changes && result.changes.length) {
+      _todayUpdates.push({ member, text, changes: result.changes });
+    }
+    return result;
+  } catch (e) {
+    console.warn("member-update failed:", e);
+    return null;
+  }
+}
+
+async function runAnalysis() {
+  if (!_todayUpdates.length) return;
+  setSpeech("AI PMO が明日のスクラムを準備中…");
+  try {
+    const r = await fetch("/api/scrum/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ updates: _todayUpdates }),
+    });
+    if (!r.ok) return;
+    const data = await r.json();
+    if (data.next_actions) {
+      document.getElementById("plan-text").textContent = data.next_actions;
+      document.getElementById("plan-panel").style.display = "";
+    }
+  } catch (e) {
+    console.warn("analyze failed:", e);
+  }
+}
+
 /* ---- Main scrum flow ---- */
 window.startScrum = async function() {
   const btn = document.getElementById("start-btn");
@@ -350,11 +520,17 @@ window.startScrum = async function() {
   btn.disabled = true;
   btn.className = "running";
   btn.textContent = "■ 進行中…";
+  _todayUpdates = [];
 
-  // resumeAudioPlayback はユーザージェスチャから呼ぶ必要がある
   const presenter = document.getElementById("presenter");
   if (presenter.resumeAudioPlayback) {
     try { await presenter.resumeAudioPlayback(); } catch (e) { /* ignore */ }
+  }
+
+  // 前回の翌日アクションを表示（前日の AI PMO 分析）
+  if (agenda.next_actions) {
+    document.getElementById("plan-text").textContent = agenda.next_actions;
+    document.getElementById("plan-panel").style.display = "";
   }
 
   try {
@@ -362,15 +538,17 @@ window.startScrum = async function() {
     setAgendaActive("greeting");
     await speak(agenda.greeting);
     setAgendaDone("greeting");
-    await delay(500);
+    await delay(400);
 
     // 各メンバー
     for (const m of agenda.members) {
       const key = "member_" + m.name;
       setAgendaActive(key);
       await speak(m.speech);
+      // アバターが話し終えたらメンバーに更新を入力してもらう
+      await collectMemberUpdate(m.name);
       setAgendaDone(key);
-      await delay(600);
+      await delay(400);
     }
 
     // 締め
@@ -378,10 +556,12 @@ window.startScrum = async function() {
     await speak(agenda.summary);
     setAgendaDone("summary");
 
+    // AI PMO が明日の分析を実行
+    await runAnalysis();
+
     btn.textContent = "✓ 完了";
     btn.style.background = "var(--ok)";
 
-    // 完了を記録
     await fetch("/api/scrum/complete", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

@@ -63,6 +63,19 @@ def mount_scrum_routes(
             "voice_id":    _voice_id,
         }
 
+    def _load_scrum_plan() -> str | None:
+        """前回スクラムで生成した翌日アクション提案を読む。"""
+        if wbs_view is None:
+            return None
+        plan_file = wbs_view[0].parent / "scrum_plan.json"
+        if not plan_file.exists():
+            return None
+        try:
+            data = json.loads(plan_file.read_text(encoding="utf-8"))
+            return data.get("next_actions")
+        except Exception:
+            return None
+
     @app.get("/api/scrum/agenda")
     def scrum_agenda() -> dict[str, Any]:
         """WBS 状況から本日のスクラムアジェンダを JSON で返す。"""
@@ -80,6 +93,7 @@ def mount_scrum_routes(
                 "wbs_percent": 0,
                 "done": 0,
                 "total": 0,
+                "next_actions": None,
             }
 
         file_path, root = wbs_view
@@ -90,7 +104,121 @@ def mount_scrum_routes(
 
         today = _date.today()
         analysis = analyse(wbs, root, today, problems)
-        return agenda_to_dict(build_agenda(wbs, analysis, today))
+        result = agenda_to_dict(build_agenda(wbs, analysis, today))
+        result["next_actions"] = _load_scrum_plan()
+        return result
+
+    @app.post("/api/scrum/member-update")
+    async def scrum_member_update(body: dict[str, Any] = {}) -> dict[str, Any]:
+        """メンバーの発言テキストを解析して WBS に反映する。"""
+        from ..scrum_updater import NodeChange, apply_changes_to_yaml, parse_member_update
+        from ..wbs import WbsError
+        from ..wbs import load_wbs as _load
+
+        member = str(body.get("member", "")).strip()
+        text   = str(body.get("text", "")).strip()
+
+        if not text:
+            return {"changes": [], "summary": f"{member}: スキップ", "applied": False}
+        if wbs_view is None:
+            return {"changes": [], "summary": "WBS 未設定", "applied": False}
+
+        file_path, _root = wbs_view
+        try:
+            wbs, _ = _load(file_path)
+        except WbsError:
+            raise HTTPException(status_code=503, detail="WBS を読み込めません")
+
+        result = parse_member_update(member, text, wbs.roots)
+
+        change_log: list[dict] = []
+        if result.changes:
+            change_log = apply_changes_to_yaml(file_path, result.changes)
+
+            # DECISIONS ログに記録
+            if pmo_ledger is not None and ledger_present_fn(pmo_ledger):
+                store = open_store_fn(pmo_ledger, sync=False)
+                try:
+                    store.side.append(decisions_key, json.dumps({
+                        "at":      datetime.now(timezone.utc).isoformat(),
+                        "kind":    "scrum_update",
+                        "member":  member,
+                        "changes": change_log,
+                    }, ensure_ascii=False))
+                finally:
+                    release_fn(store)
+
+        return {
+            "changes": change_log,
+            "summary": result.summary,
+            "applied": bool(change_log),
+        }
+
+    @app.post("/api/scrum/analyze")
+    async def scrum_analyze(body: dict[str, Any] = {}) -> dict[str, Any]:
+        """スクラム完了後に翌日アクション提案を生成して保存する。"""
+        from ..scrum_updater import NodeChange, UpdateResult, build_next_actions
+        from ..wbs import WbsError
+        from ..wbs import load_wbs as _load
+        from datetime import date as _date
+
+        if wbs_view is None:
+            return {"next_actions": "WBS が設定されていません。", "stored": False}
+
+        file_path, _root = wbs_view
+        try:
+            wbs, _ = _load(file_path)
+        except WbsError:
+            raise HTTPException(status_code=503, detail="WBS を読み込めません")
+
+        today = _date.today()
+
+        # クライアントから送られた今日の更新リストを復元
+        updates: list[UpdateResult] = []
+        for u in body.get("updates", []):
+            changes = [
+                NodeChange(
+                    node_id=c.get("node_id", ""),
+                    node_name=c.get("node_name", ""),
+                    new_status=c.get("new_status", ""),
+                    old_status=c.get("old_status", ""),
+                )
+                for c in u.get("changes", [])
+            ]
+            updates.append(UpdateResult(
+                member=u.get("member", ""),
+                text=u.get("text", ""),
+                changes=changes,
+            ))
+
+        next_actions = build_next_actions(wbs.roots, updates, today)
+
+        # scrum_plan.json に保存（翌日の agenda で読む）
+        plan_file = file_path.parent / "scrum_plan.json"
+        try:
+            plan_file.write_text(
+                json.dumps({"date": str(today), "next_actions": next_actions},
+                           ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            logger.warning("scrum_plan.json の書き込みに失敗: %s", exc)
+
+        # DECISIONS ログにも記録
+        if pmo_ledger is not None and ledger_present_fn(pmo_ledger):
+            store = open_store_fn(pmo_ledger, sync=False)
+            try:
+                store.side.append(decisions_key, json.dumps({
+                    "at":          datetime.now(timezone.utc).isoformat(),
+                    "kind":        "daily_scrum_analysis",
+                    "date":        str(today),
+                    "next_actions": next_actions,
+                }, ensure_ascii=False))
+            finally:
+                release_fn(store)
+
+        logger.info("scrum analysis stored for %s", today)
+        return {"next_actions": next_actions, "stored": True}
 
     @app.post("/api/scrum/complete")
     def scrum_complete(body: dict[str, Any] = {}) -> dict[str, Any]:
