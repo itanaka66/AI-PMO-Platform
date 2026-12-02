@@ -500,6 +500,16 @@ def create_app(
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
+    # -- Scrum Master (Perxona avatar) -------------------------------------
+    from .scrum_routes import mount_scrum_routes
+    mount_scrum_routes(
+        app, wbs_view, pmo_ledger,
+        open_store_fn=_open_store,
+        release_fn=_release,
+        ledger_present_fn=_ledger_present,
+        decisions_key=DECISIONS,
+    )
+
     # -- API ---------------------------------------------------------------
 
     @app.get("/api/session")

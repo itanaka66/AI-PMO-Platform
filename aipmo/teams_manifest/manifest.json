@@ -1,0 +1,43 @@
+{
+  "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.17/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.17",
+  "version": "1.0.0",
+  "id": "ai-pmo-scrum-master",
+  "developer": {
+    "name": "AI PMO",
+    "websiteUrl": "https://YOUR_AIPMO_HOST",
+    "privacyUrl": "https://YOUR_AIPMO_HOST/privacy",
+    "termsOfUseUrl": "https://YOUR_AIPMO_HOST/terms"
+  },
+  "name": {
+    "short": "AI スクラムマスター",
+    "full": "AI PMO デイリースクラムマスター"
+  },
+  "description": {
+    "short": "Perxona アバターが WBS を読んでスクラムを主催",
+    "full": "AI PMO の WBS データを元に、Perxona 3D アバターがデイリースクラムを自動進行します。毎朝チームの進捗・ブロックを読み上げます。"
+  },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "accentColor": "#6264A7",
+  "staticTabs": [
+    {
+      "entityId": "daily-scrum",
+      "name": "デイリースクラム",
+      "contentUrl": "https://YOUR_AIPMO_HOST/scrum",
+      "websiteUrl": "https://YOUR_AIPMO_HOST/scrum",
+      "scopes": ["personal", "team"]
+    }
+  ],
+  "configurableTabs": [],
+  "bots": [],
+  "connectors": [],
+  "composeExtensions": [],
+  "permissions": ["identity", "messageTeamMembers"],
+  "validDomains": [
+    "YOUR_AIPMO_HOST",
+    "cdn.perxona.ai"
+  ]
+}

@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI スクラムマスター</title>
+  <style>
+    :root {
+      --accent: #6264a7; /* Teams purple */
+      --bg: #f5f5f5;
+      --surface: #ffffff;
+      --text: #242424;
+      --muted: #616161;
+      --rule: #e0e0e0;
+      --ok: #107c10;
+      --warn: #d83b01;
+      --radius: 8px;
+      --gap: 12px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+
+    /* ---- layout ---- */
+    #app {
+      display: grid;
+      grid-template-columns: 320px 1fr;
+      grid-template-rows: auto 1fr;
+      gap: var(--gap);
+      max-width: 1100px;
+      margin: 0 auto;
+      padding: var(--gap);
+      width: 100%;
+      min-height: 100vh;
+    }
+    @media (max-width: 700px) {
+      #app { grid-template-columns: 1fr; }
+      #avatar-col { max-height: 280px; }
+    }
+
+    /* ---- avatar column ---- */
+    #avatar-col {
+      grid-row: 1 / 3;
+      display: flex;
+      flex-direction: column;
+      gap: var(--gap);
+    }
+    #avatar-wrap {
+      background: linear-gradient(160deg, #3b3c5e 0%, #1a1a2e 100%);
+      border-radius: var(--radius);
+      aspect-ratio: 9/16;
+      max-height: 500px;
+      overflow: hidden;
+      position: relative;
+    }
+    sv-presenter {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    #avatar-status {
+      position: absolute;
+      bottom: 8px;
+      left: 0; right: 0;
+      text-align: center;
+      font-size: 11px;
+      color: rgba(255,255,255,.65);
+      pointer-events: none;
+    }
+    #start-btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: var(--radius);
+      padding: 12px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      width: 100%;
+      transition: opacity .2s;
+    }
+    #start-btn:disabled { opacity: .45; cursor: default; }
+    #start-btn.running { background: var(--warn); }
+
+    /* ---- right column ---- */
+    #header { display: flex; align-items: center; gap: 10px; }
+    #header h1 { font-size: 18px; font-weight: 700; }
+    #date-badge {
+      margin-left: auto;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    #speech-box {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      min-height: 80px;
+      font-size: 15px;
+      line-height: 1.6;
+      position: relative;
+    }
+    #speech-box.speaking { border-color: var(--accent); }
+    #speech-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: .05em;
+      margin-bottom: 6px;
+    }
+
+    /* ---- agenda list ---- */
+    #agenda {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+    .agenda-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--rule);
+      font-size: 13px;
+      transition: background .15s;
+    }
+    .agenda-item:last-child { border-bottom: 0; }
+    .agenda-item.done { color: var(--muted); }
+    .agenda-item.active { background: #f0f0fb; font-weight: 600; }
+    .agenda-dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--rule);
+      flex-shrink: 0;
+    }
+    .agenda-item.done .agenda-dot { background: var(--ok); }
+    .agenda-item.active .agenda-dot { background: var(--accent); }
+
+    /* ---- progress card ---- */
+    #progress-card {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .pct-ring {
+      font-size: 22px;
+      font-weight: 700;
+      color: var(--accent);
+      white-space: nowrap;
+    }
+    #progress-bar-wrap { flex: 1; }
+    .bar { height: 6px; background: var(--rule); border-radius: 3px; overflow: hidden; }
+    .bar-fill { height: 100%; background: var(--accent); border-radius: 3px; transition: width .6s; }
+    .bar-label { font-size: 11px; color: var(--muted); margin-top: 4px; }
+
+    /* ---- error ---- */
+    #error-box {
+      display: none;
+      background: #fde7e9;
+      border: 1px solid #c50f1f;
+      border-radius: var(--radius);
+      padding: 10px 14px;
+      font-size: 13px;
+      color: #c50f1f;
+    }
+  </style>
+</head>
+<body>
+<div id="app">
+
+  <!-- Avatar column -->
+  <div id="avatar-col">
+    <div id="avatar-wrap">
+      <sv-presenter id="presenter"></sv-presenter>
+      <div id="avatar-status">初期化中…</div>
+    </div>
+    <button id="start-btn" onclick="startScrum()">▶ デイリースクラムを開始</button>
+  </div>
+
+  <!-- Right column -->
+  <div id="header">
+    <h1>🤖 AI スクラムマスター</h1>
+    <span id="date-badge"></span>
+  </div>
+
+  <div style="display:flex; flex-direction:column; gap:var(--gap);">
+    <div id="error-box"></div>
+
+    <div id="progress-card">
+      <div class="pct-ring" id="pct-text">－%</div>
+      <div id="progress-bar-wrap">
+        <div class="bar"><div class="bar-fill" id="pct-bar" style="width:0%"></div></div>
+        <div class="bar-label" id="pct-label">読み込み中…</div>
+      </div>
+    </div>
+
+    <div id="speech-box">
+      <div id="speech-label">アバター</div>
+      <div id="speech-text">「スクラムを開始」ボタンを押してください。</div>
+    </div>
+
+    <div id="agenda"></div>
+  </div>
+
+</div>
+
+<script type="module">
+/* ---- Perxona Presenter module ---- */
+const PRESENTER_MODULE_URL = "https://cdn.perxona.ai/presenter/latest/presenter.esm.js";
+
+let agenda = null;
+let presenterReady = false;
+
+/* ---- init ---- */
+async function loadAgenda() {
+  try {
+    const r = await fetch("/api/scrum/agenda");
+    if (!r.ok) throw new Error(await r.text());
+    agenda = await r.json();
+
+    document.getElementById("date-badge").textContent = agenda.date;
+    document.getElementById("pct-text").textContent = agenda.wbs_percent + "%";
+    document.getElementById("pct-bar").style.width = agenda.wbs_percent + "%";
+    document.getElementById("pct-label").textContent =
+      `完了 ${agenda.done} / ${agenda.total} タスク`;
+
+    buildAgendaUI();
+  } catch (e) {
+    showError("アジェンダの取得に失敗しました: " + e.message);
+  }
+}
+
+function buildAgendaUI() {
+  const el = document.getElementById("agenda");
+  el.innerHTML = "";
+  const items = [
+    { key: "greeting", label: "開会・進捗サマリー" },
+    ...agenda.members.map(m => ({ key: "member_" + m.name, label: m.name + " さんの状況" })),
+    { key: "summary", label: "締め・クローズ" },
+  ];
+  window._agendaItems = items;
+  items.forEach(item => {
+    const div = document.createElement("div");
+    div.className = "agenda-item";
+    div.id = "ai_" + item.key;
+    div.innerHTML = `<div class="agenda-dot"></div><span>${item.label}</span>`;
+    el.append(div);
+  });
+}
+
+function setAgendaActive(key) {
+  document.querySelectorAll(".agenda-item").forEach(el => {
+    const k = el.id.replace("ai_", "");
+    if (k === key) el.className = "agenda-item active";
+    else if (el.className.includes("active") || el.className.includes("done")) {
+      /* keep */
+    } else {
+      el.className = "agenda-item";
+    }
+  });
+}
+
+function setAgendaDone(key) {
+  const el = document.getElementById("ai_" + key);
+  if (el) el.className = "agenda-item done";
+}
+
+function setSpeech(text) {
+  const box = document.getElementById("speech-box");
+  const txt = document.getElementById("speech-text");
+  box.className = "speech-box speaking";
+  txt.textContent = text;
+  setTimeout(() => box.classList.remove("speaking"), 1500);
+}
+
+function showError(msg) {
+  const el = document.getElementById("error-box");
+  el.style.display = "block";
+  el.textContent = "⚠ " + msg;
+}
+
+/* ---- Perxona init ---- */
+async function initPresenter() {
+  try {
+    await import(PRESENTER_MODULE_URL);
+    const presenter = document.getElementById("presenter");
+
+    presenter.addEventListener("PRESENTER_STATUS", e => {
+      const status = e.detail?.status;
+      document.getElementById("avatar-status").textContent =
+        { Initializing: "初期化中…", Ready: "準備完了", Failed: "初期化失敗" }[status] || status;
+      if (status === "Ready") presenterReady = true;
+    });
+
+    // Fetch connect key from server
+    const r = await fetch("/api/scrum/connect-key");
+    if (!r.ok) throw new Error("connect-key fetch failed: " + r.status);
+    const { connect_key, avatar_id, scene_id, voice_id } = await r.json();
+
+    if (!connect_key) {
+      document.getElementById("avatar-status").textContent = "キー未設定（テキストのみ）";
+      presenterReady = false;
+      return;
+    }
+
+    await presenter.initializeWithConnectKey(connect_key, {
+      avatarId: avatar_id,
+      sceneId: scene_id,
+      voiceId: voice_id,
+    });
+  } catch (e) {
+    document.getElementById("avatar-status").textContent = "アバター無効（テキストのみ）";
+    console.warn("Presenter init failed:", e);
+  }
+}
+
+async function speak(text) {
+  setSpeech(text);
+  const presenter = document.getElementById("presenter");
+  if (presenterReady && presenter.present) {
+    const result = await presenter.present(text);
+    if (!result.success) console.warn("present failed:", result.code, result.message);
+  } else {
+    // テキストのみモード: 1文字70msの読み上げ時間を模擬
+    await new Promise(r => setTimeout(r, Math.min(text.length * 70, 6000)));
+  }
+}
+
+/* ---- Main scrum flow ---- */
+window.startScrum = async function() {
+  const btn = document.getElementById("start-btn");
+  if (!agenda) { showError("アジェンダが読み込まれていません。"); return; }
+
+  btn.disabled = true;
+  btn.className = "running";
+  btn.textContent = "■ 進行中…";
+
+  // resumeAudioPlayback はユーザージェスチャから呼ぶ必要がある
+  const presenter = document.getElementById("presenter");
+  if (presenter.resumeAudioPlayback) {
+    try { await presenter.resumeAudioPlayback(); } catch (e) { /* ignore */ }
+  }
+
+  try {
+    // 開会
+    setAgendaActive("greeting");
+    await speak(agenda.greeting);
+    setAgendaDone("greeting");
+    await delay(500);
+
+    // 各メンバー
+    for (const m of agenda.members) {
+      const key = "member_" + m.name;
+      setAgendaActive(key);
+      await speak(m.speech);
+      setAgendaDone(key);
+      await delay(600);
+    }
+
+    // 締め
+    setAgendaActive("summary");
+    await speak(agenda.summary);
+    setAgendaDone("summary");
+
+    btn.textContent = "✓ 完了";
+    btn.style.background = "var(--ok)";
+
+    // 完了を記録
+    await fetch("/api/scrum/complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ date: agenda.date }),
+    }).catch(() => {});
+
+  } catch (e) {
+    showError("スクラム中にエラー: " + e.message);
+    btn.disabled = false;
+    btn.className = "";
+    btn.textContent = "▶ デイリースクラムを開始";
+  }
+};
+
+function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+/* ---- boot ---- */
+loadAgenda();
+initPresenter();
+</script>
+</body>
+</html>
