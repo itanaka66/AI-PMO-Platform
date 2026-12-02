@@ -1,0 +1,120 @@
+name: construction_act_triage
+version: "1"
+industry: construction
+description: |
+  建設業法に基づく許可・経審・技術者配置の期限を確認し、
+  対応が必要なものだけを報告する。
+  許可の期限切れは事業停止に直結するため、単独・即時に通知する。
+  経審（経営事項審査）の期限切れは新規入札ができなくなる前に報告する。
+  技術者の配置不備は発注者との契約に関わるため、コンプライアンス担当へ別送する。
+
+trigger: "schedule:0 8 * * MON"
+
+params:
+  jira_project: CONSTR
+  urgent_channel: "#construction-urgent"
+  compliance_channel: "#construction-compliance"
+  # 許可・経審を緊急とみなす残り日数
+  permit_urgent_days: 90
+  # 技術者配置不備を別途通知する
+  engineer_channel: "#construction-compliance"
+
+steps:
+  - id: items
+    adapter: jira
+    action: search
+    inputs:
+      jql: >-
+        project = "{{ params.jira_project }}"
+        AND statusCategory != Done
+        ORDER BY duedate ASC
+      limit: 50
+
+  - id: triage
+    llm:
+      profile: default
+      temperature: 0.0
+    prompt: construction_act_triage_ja
+    inputs:
+      today: "{{ run.date }}"
+      permit_urgent_days: "{{ params.permit_urgent_days }}"
+      items: "{{ steps.items.output.items }}"
+    output_format: json
+    output_schema:
+      required: [permit_expiring, inspection_due, engineer_issue, internal]
+
+  # 建設業許可の期限切れは事業継続に直結する。まとめ通知より先に、単独で出す。
+  # 許可が切れると進行中の工事も含め受注・施工ができなくなる。
+  #
+  # A lapsed construction permit stops all ongoing and new work. Never batch
+  # this with other notices — it must land alone and immediately.
+  - id: notify_permit
+    for_each: "{{ steps.triage.output.permit_expiring }}"
+    as: item
+    adapter: slack
+    action: post_message
+    continue_on_error: true
+    inputs:
+      channel: "{{ params.urgent_channel }}"
+      text: |
+        【建設業許可】更新期限が迫っています（{{ item.issue_key }}）
+
+        許可の種類: {{ item.permit_type }}
+        許可番号: {{ item.permit_number }}
+        期限: {{ item.expiry_date }}（残り {{ item.days_until_expiry }} 日）
+
+        許可が失効すると、進行中の工事も含め施工ができなくなります。
+        速やかに更新手続きを開始してください。
+
+  # 経営事項審査（経審）の有効期限は、公共工事の入札参加資格に直結する。
+  # 切れると新規の公共工事を受注できなくなるため、期限内に受審が必要。
+  #
+  # An expired audit result bars new public-works bids. Route to the
+  # compliance channel — different team from permit renewals.
+  - id: notify_inspection
+    when: "{{ steps.triage.output.inspection_due }}"
+    continue_on_error: true
+    adapter: slack
+    action: post_message
+    inputs:
+      channel: "{{ params.compliance_channel }}"
+      text: |
+        【経営事項審査】受審期限が近づいています ({{ run.date }})
+
+        {{ steps.triage.output.inspection_due }}
+
+        経審の有効期限が切れると、公共工事の入札参加資格を失います。
+        申請の準備状況をご確認ください。
+
+  # 技術者の配置不備（主任技術者・監理技術者の未選任・兼務違反など）は
+  # 発注者への報告義務が生じうる。コンプライアンス担当へ個別に通知する。
+  #
+  # Missing or non-compliant site engineers can trigger a reporting obligation
+  # to the project owner. Route to compliance separately from permit issues.
+  - id: notify_engineer
+    when: "{{ steps.triage.output.engineer_issue }}"
+    continue_on_error: true
+    adapter: slack
+    action: post_message
+    inputs:
+      channel: "{{ params.engineer_channel }}"
+      text: |
+        【技術者配置】確認が必要な案件があります ({{ run.date }})
+
+        {{ steps.triage.output.engineer_issue }}
+
+        主任技術者または監理技術者の選任・専任状況をご確認ください。
+        発注者への報告が必要な場合は、法務・コンプライアンス担当に相談してください。
+
+  # 担当者の判断で次に進められるものは、まとめて1通で共有する。
+  - id: notify_internal
+    when: "{{ steps.triage.output.internal }}"
+    continue_on_error: true
+    adapter: slack
+    action: post_message
+    inputs:
+      channel: "{{ params.compliance_channel }}"
+      text: |
+        建設業法 — 対応が必要な事項 ({{ run.date }})
+
+        {{ steps.triage.output.internal }}

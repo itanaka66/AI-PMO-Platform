@@ -7,6 +7,7 @@ const $ = (id) => document.getElementById(id);
 
 let strings = {};
 let canRun = false;
+let loadedTemplates = [];
 const t = (key, fallback) => strings[key] || fallback;
 
 async function api(path, options) {
@@ -240,6 +241,85 @@ async function decideProposal(id, decision, note, wrap) {
 
 /* ---------- templates ---------- */
 
+function formatTrigger(type, cron) {
+  if (type === "event") return t("web_trigger_event", "イベント駆動");
+  if (type !== "schedule" || !cron) return t("web_trigger_manual", "手動実行");
+  const parts = cron.trim().split(/\s+/);
+  if (parts.length !== 5) return t("web_trigger_scheduled", "スケジュール");
+  const [min, hour, , , dow] = parts;
+  const hh = `${hour.padStart(2, "0")}:${min.padStart(2, "0")}`;
+  const DAY_JA = {
+    "0": "日", "1": "月", "2": "火", "3": "水", "4": "木", "5": "金", "6": "土",
+    MON: "月", TUE: "火", WED: "水", THU: "木", FRI: "金", SAT: "土", SUN: "日",
+  };
+  if (dow === "*") return `毎日 ${hh}`;
+  if (dow === "MON-FRI") return `平日 ${hh}`;
+  const d = DAY_JA[dow];
+  return d ? `毎週${d}曜 ${hh}` : `${dow} ${hh}`;
+}
+
+function templateCard(item) {
+  const card = document.createElement("button");
+  card.className = "card";
+  card.disabled = !item.valid || !canRun;
+  if (item.industry) card.dataset.industry = item.industry;
+
+  const head = document.createElement("div");
+  head.className = "card-head";
+  const name = document.createElement("span");
+  name.className = "card-name";
+  name.textContent = item.name;
+  head.append(name);
+  if (item.industry) {
+    const tag = document.createElement("span");
+    tag.className = "tag";
+    tag.textContent = item.industry;
+    head.append(tag);
+  }
+  card.append(head);
+
+  const note = document.createElement("div");
+  if (item.valid) {
+    note.className = "card-note";
+    note.textContent = item.description || "";
+  } else {
+    note.className = "card-note error";
+    note.textContent = item.error;
+  }
+  card.append(note);
+
+  if (item.valid) {
+    const trig = document.createElement("div");
+    trig.className = `card-trigger${item.trigger === "schedule" ? " scheduled" : ""}`;
+    trig.textContent = formatTrigger(item.trigger, item.trigger_cron);
+    card.append(trig);
+
+    if (item.steps && item.steps.length) {
+      const dots = document.createElement("div");
+      dots.className = "card-steps";
+      const max = 12;
+      for (let i = 0; i < Math.min(item.steps.length, max); i++) {
+        const dot = document.createElement("span");
+        dot.className = "step-dot";
+        dot.title = item.steps[i] || "";
+        dots.append(dot);
+      }
+      const lbl = document.createElement("span");
+      lbl.className = "step-count-label";
+      lbl.textContent = item.steps.length > max
+        ? `+${item.steps.length - max} · ${item.steps.length} steps`
+        : `${item.steps.length} steps`;
+      dots.append(lbl);
+      card.append(dots);
+    }
+  }
+
+  if (item.valid && canRun) {
+    card.addEventListener("click", () => run(item, card, note));
+  }
+  return card;
+}
+
 function renderTemplates(items) {
   const host = $("templates");
   host.replaceChildren();
@@ -250,49 +330,58 @@ function renderTemplates(items) {
   }
 
   if (!canRun) {
-    host.append(empty(t("web_view_only", "This token can view but not run")));
+    host.append(el("div", "card-note", t("web_view_only", "This token can view but not run")));
   }
 
-  for (const item of items) {
-    const card = document.createElement("button");
-    card.className = "card";
-    // Viewers see it as untappable — but this is a courtesy, not access
-    // control. The refusal happens on the server.
-    card.disabled = !item.valid || !canRun;
+  // 検索ボックス / search box
+  const filterRow = document.createElement("div");
+  filterRow.className = "templates-filter";
+  const search = document.createElement("input");
+  search.type = "search";
+  search.className = "templates-search";
+  search.placeholder = t("web_templates_search", "テンプレートを検索…");
+  search.setAttribute("aria-label", search.placeholder);
+  filterRow.append(search);
+  host.append(filterRow);
 
-    const head = document.createElement("div");
-    head.className = "card-head";
+  const listHost = document.createElement("div");
+  listHost.id = "templates-list";
+  host.append(listHost);
 
-    const name = document.createElement("span");
-    name.className = "card-name";
-    name.textContent = item.name;
-    head.append(name);
+  function renderGroups(query) {
+    listHost.replaceChildren();
+    const q = query.trim().toLowerCase();
+    const visible = q
+      ? items.filter((i) => i.name.toLowerCase().includes(q)
+          || (i.description && i.description.toLowerCase().includes(q)))
+      : items;
 
-    if (item.industry) {
-      const tag = document.createElement("span");
-      tag.className = "tag";
-      tag.textContent = item.industry;
-      head.append(tag);
+    if (!visible.length) {
+      listHost.append(empty(t("web_templates_none", "一致するテンプレートがありません。")));
+      return;
     }
-    card.append(head);
 
-    const note = document.createElement("div");
-    if (item.valid) {
-      note.className = "card-note";
-      // The step count is the only cue to a template's size before running it.
-      note.textContent = item.description
-        || `${item.steps.length} steps · ${item.trigger}`;
-    } else {
-      note.className = "card-note error";
-      note.textContent = item.error;
+    // 業界でグループ化 / group by industry
+    const groups = new Map();
+    for (const item of visible) {
+      const key = item.industry || "generic";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(item);
     }
-    card.append(note);
 
-    if (item.valid && canRun) {
-      card.addEventListener("click", () => run(item, card, note));
+    for (const [industry, groupItems] of groups) {
+      const lbl = document.createElement("div");
+      lbl.className = "industry-label";
+      lbl.textContent = industry;
+      listHost.append(lbl);
+      for (const item of groupItems) {
+        listHost.append(templateCard(item));
+      }
     }
-    host.append(card);
   }
+
+  search.addEventListener("input", () => renderGroups(search.value));
+  renderGroups("");
 }
 
 /* ---------- run-progress dialog -------------------------
@@ -552,6 +641,38 @@ function runRow(record) {
   if (record.status === "failed") {
     detail.hidden = false;
     summary.setAttribute("aria-expanded", "true");
+
+    // 再実行ボタン — テンプレートが見つかった場合のみ表示
+    if (canRun) {
+      const tmpl = loadedTemplates.find((t) => t.name === record.template && t.valid);
+      if (tmpl) {
+        const rerun = document.createElement("button");
+        rerun.className = "btn btn-rerun";
+        rerun.type = "button";
+        rerun.textContent = t("web_rerun", "再実行");
+        rerun.style.margin = "0 14px 10px";
+        rerun.addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          rerun.disabled = true;
+          try {
+            const started = await api("/api/runs", {
+              method: "POST",
+              body: JSON.stringify({ path: tmpl.path }),
+            });
+            const result = await watchRun(started.id);
+            await refreshRuns();
+            toast(result.status === "failed"
+              ? (result.error || t("web_run_failed", "Run failed."))
+              : t("web_run_done", "Finished."),
+              result.status === "failed" ? "error" : undefined);
+          } catch (error) {
+            toast(error.message, "error");
+            rerun.disabled = false;
+          }
+        });
+        wrap.append(rerun);
+      }
+    }
   }
   return wrap;
 }
@@ -2778,6 +2899,7 @@ async function boot() {
     $("h-runs").textContent = t("web_runs", "Runs");
 
     const { items } = await api("/api/templates");
+    loadedTemplates = items;
     renderTemplates(items);
     await refreshRuns();
     await refreshPmo();

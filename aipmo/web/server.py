@@ -252,6 +252,7 @@ def discover_templates(root: Path) -> list[dict[str, Any]]:
             "industry": template.industry,
             "description": template.description.strip(),
             "trigger": template.trigger.type,
+            "trigger_cron": template.trigger.cron,
             "steps": template.step_ids(),
         })
     return found

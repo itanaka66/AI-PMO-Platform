@@ -1391,3 +1391,251 @@ def test_client_waits_are_not_a_chase_aimed_at_the_consultant():
 def test_nothing_is_said_when_no_issue_needs_attention():
     _, slack = run_consulting(reply=NO_ISSUES_REPLY)
     assert slack.posted == []
+
+
+# --- 建設業法 / Construction Business Act ------------------------------------
+
+PERMIT_REPLY = json.dumps({
+    "permit_expiring": [
+        {"issue_key": "CONSTR-1", "permit_type": "土木一式工事",
+         "permit_number": "国土交通大臣許可（特-05）第12345号",
+         "expiry_date": "2026-09-30", "days_until_expiry": 30},
+    ],
+    "inspection_due": [
+        {"issue_key": "CONSTR-2", "inspection_name": "経営事項審査",
+         "expiry_date": "2026-10-31", "days_until_expiry": 61},
+    ],
+    "engineer_issue": [
+        {"issue_key": "CONSTR-3", "site_name": "C工区",
+         "issue_type": "専任違反",
+         "detail": "監理技術者が複数現場に専任されている"},
+    ],
+    "internal": [],
+}, ensure_ascii=False)
+
+NO_PERMIT_REPLY = json.dumps({
+    "permit_expiring": [], "inspection_due": [],
+    "engineer_issue": [], "internal": [],
+}, ensure_ascii=False)
+
+
+class SearchingJiraConstrAct(MockJiraAdapter):
+    def search(self, jql, fields=None, limit=50):
+        return {"items": [
+            {"key": "CONSTR-1", "summary": "建設業許可更新"},
+            {"key": "CONSTR-2", "summary": "経営事項審査"},
+            {"key": "CONSTR-3", "summary": "監理技術者の配置確認"},
+        ], "count": 3}
+
+
+SearchingJiraConstrAct.search = action()(SearchingJiraConstrAct.search)
+
+
+def run_construction_act(reply=PERMIT_REPLY):
+    adapters = AdapterRegistry()
+    jira, slack = SearchingJiraConstrAct(), MockSlackAdapter()
+    adapters.register(jira)
+    adapters.register(slack)
+
+    llms = LLMRegistry()
+    llms.register("default", Scripted([reply]))
+
+    ctx = Engine(adapters, llms, PromptLibrary(ROOT / "prompts")).run(
+        loader.load_file(INDUSTRIES / "construction" / "construction_act_triage.yaml"))
+    return ctx, slack
+
+
+def test_expiring_permit_is_sent_alone_to_urgent_channel():
+    """許可の失効は事業停止に直結する。まとめ通知より先に単独で送る。"""
+    _, slack = run_construction_act()
+    urgent = [m for m in slack.posted if m["channel"] == "#construction-urgent"]
+
+    assert len(urgent) == 1
+    assert "CONSTR-1" in urgent[0]["text"]
+    assert "残り 30 日" in urgent[0]["text"]
+
+
+def test_inspection_due_goes_to_compliance_not_urgent():
+    """経審の期限切れは入札資格に関わるが、許可失効とは別ルート。"""
+    _, slack = run_construction_act()
+    compliance = [m for m in slack.posted if m["channel"] == "#construction-compliance"]
+    urgent = [m for m in slack.posted if m["channel"] == "#construction-urgent"]
+
+    assert any("経営事項審査" in m["text"] for m in compliance)
+    assert all("経営事項審査" not in m["text"] for m in urgent)
+
+
+def test_engineer_issue_goes_to_compliance_not_urgent():
+    """技術者の配置不備は発注者との契約に関わる。コンプライアンス担当へ個別送付。"""
+    _, slack = run_construction_act()
+    compliance = [m for m in slack.posted if m["channel"] == "#construction-compliance"]
+
+    assert any("専任違反" in m["text"] for m in compliance)
+
+
+def test_nothing_is_said_when_no_construction_act_issue():
+    _, slack = run_construction_act(reply=NO_PERMIT_REPLY)
+    assert slack.posted == []
+
+
+# --- 労働安全衛生法 / Industrial Safety and Health Act ----------------------
+
+SAFETY_INSPECTION_REPLY = json.dumps({
+    "inspection_overdue": [
+        {"issue_key": "SAFETY-1", "equipment_name": "移動式クレーン（50t）",
+         "inspection_type": "特定自主検査",
+         "site_name": "A工区", "due_date": "2026-09-01", "days_overdue": 10},
+    ],
+    "inspection_due_soon": [
+        {"issue_key": "SAFETY-2", "equipment_name": "高所作業車",
+         "inspection_type": "定期自主検査",
+         "site_name": "B工区", "due_date": "2026-09-20", "days_until_due": 20},
+    ],
+    "health_check_issue": [
+        {"issue_key": "SAFETY-3", "target": "夜間作業従事者5名",
+         "issue_type": "未実施", "due_date": "2026-09-30"},
+    ],
+    "training_required": [],
+    "internal": [],
+}, ensure_ascii=False)
+
+NO_SAFETY_ISSUES_REPLY = json.dumps({
+    "inspection_overdue": [], "inspection_due_soon": [],
+    "health_check_issue": [], "training_required": [], "internal": [],
+}, ensure_ascii=False)
+
+
+class SearchingJiraSafety(MockJiraAdapter):
+    def search(self, jql, fields=None, limit=50):
+        return {"items": [
+            {"key": "SAFETY-1", "summary": "移動式クレーン特定自主検査"},
+            {"key": "SAFETY-2", "summary": "高所作業車定期点検"},
+            {"key": "SAFETY-3", "summary": "夜間作業者健康診断"},
+        ], "count": 3}
+
+
+SearchingJiraSafety.search = action()(SearchingJiraSafety.search)
+
+
+def run_labor_safety(reply=SAFETY_INSPECTION_REPLY):
+    adapters = AdapterRegistry()
+    jira, slack = SearchingJiraSafety(), MockSlackAdapter()
+    adapters.register(jira)
+    adapters.register(slack)
+
+    llms = LLMRegistry()
+    llms.register("default", Scripted([reply]))
+
+    ctx = Engine(adapters, llms, PromptLibrary(ROOT / "prompts")).run(
+        loader.load_file(INDUSTRIES / "construction" / "labor_safety_triage.yaml"))
+    return ctx, slack
+
+
+def test_overdue_inspection_is_sent_alone_to_safety_channel():
+    """法定点検の期限超過は即時の法令違反。安全チャンネルへ単独で送る。"""
+    _, slack = run_labor_safety()
+    safety = [m for m in slack.posted if m["channel"] == "#safety"]
+
+    assert len(safety) == 1
+    assert "移動式クレーン" in safety[0]["text"]
+    assert "10 日超過" in safety[0]["text"]
+
+
+def test_upcoming_inspection_does_not_go_to_safety_channel():
+    """期限が近いだけの点検は、安全チャンネルではなくコンプライアンス担当へ。"""
+    _, slack = run_labor_safety()
+    safety = [m for m in slack.posted if m["channel"] == "#safety"]
+    compliance = [m for m in slack.posted if m["channel"] == "#construction-compliance"]
+
+    assert all("高所作業車" not in m["text"] for m in safety)
+    assert any("高所作業車" in m["text"] for m in compliance)
+
+
+def test_health_check_issue_does_not_go_to_safety_channel():
+    """健康診断の未実施は設備の安全問題とは性質が異なる。安全チャンネルに出さない。"""
+    _, slack = run_labor_safety()
+    safety = [m for m in slack.posted if m["channel"] == "#safety"]
+
+    assert all("健康診断" not in m["text"] for m in safety)
+    assert all("夜間作業" not in m["text"] for m in safety)
+
+
+def test_nothing_is_said_when_no_safety_issue():
+    _, slack = run_labor_safety(reply=NO_SAFETY_ISSUES_REPLY)
+    assert slack.posted == []
+
+
+# --- 産業廃棄物処理法 / Industrial Waste Disposal Act ----------------------
+
+WASTE_REPLY = json.dumps({
+    "storage_overdue": [
+        {"issue_key": "WASTE-1", "waste_type": "建設混合廃棄物",
+         "location": "B工区 資材置場", "storage_start_date": "2026-07-01",
+         "days_stored": 75},
+    ],
+    "manifest_overdue": [
+        {"issue_key": "WASTE-2", "manifest_number": "AA12345678",
+         "waste_type": "廃プラスチック", "contractor": "〇〇産業廃棄物処理㈱",
+         "issued_date": "2026-06-01", "days_since_issue": 95},
+    ],
+    "permit_expiring": [],
+    "report_due": [],
+    "internal": [],
+}, ensure_ascii=False)
+
+NO_WASTE_ISSUES_REPLY = json.dumps({
+    "storage_overdue": [], "manifest_overdue": [],
+    "permit_expiring": [], "report_due": [], "internal": [],
+}, ensure_ascii=False)
+
+
+class SearchingJiraWaste(MockJiraAdapter):
+    def search(self, jql, fields=None, limit=50):
+        return {"items": [
+            {"key": "WASTE-1", "summary": "B工区 廃棄物保管管理"},
+            {"key": "WASTE-2", "summary": "マニフェストE票未回収"},
+        ], "count": 2}
+
+
+SearchingJiraWaste.search = action()(SearchingJiraWaste.search)
+
+
+def run_waste_disposal(reply=WASTE_REPLY):
+    adapters = AdapterRegistry()
+    jira, slack = SearchingJiraWaste(), MockSlackAdapter()
+    adapters.register(jira)
+    adapters.register(slack)
+
+    llms = LLMRegistry()
+    llms.register("default", Scripted([reply]))
+
+    ctx = Engine(adapters, llms, PromptLibrary(ROOT / "prompts")).run(
+        loader.load_file(INDUSTRIES / "construction" / "waste_disposal_triage.yaml"))
+    return ctx, slack
+
+
+def test_storage_overdue_is_sent_alone_to_urgent_channel():
+    """保管期間超過は即時の法令違反。単独・即時に緊急チャンネルへ。"""
+    _, slack = run_waste_disposal()
+    urgent = [m for m in slack.posted if m["channel"] == "#construction-urgent"]
+
+    assert len(urgent) == 1
+    assert "WASTE-1" in urgent[0]["text"]
+    assert "75 日経過" in urgent[0]["text"]
+
+
+def test_manifest_overdue_goes_to_compliance_not_urgent():
+    """マニフェスト未回収は報告義務の確認が必要。現場担当者への催促では済まない。"""
+    _, slack = run_waste_disposal()
+    compliance = [m for m in slack.posted if m["channel"] == "#construction-compliance"]
+    urgent = [m for m in slack.posted if m["channel"] == "#construction-urgent"]
+
+    assert any("AA12345678" in m["text"] for m in compliance)
+    assert "担当者の手を離れている" in [m["text"] for m in compliance
+                                        if "AA12345678" in m["text"]][0]
+    assert all("AA12345678" not in m["text"] for m in urgent)
+
+
+def test_nothing_is_said_when_no_waste_issue():
+    _, slack = run_waste_disposal(reply=NO_WASTE_ISSUES_REPLY)
+    assert slack.posted == []

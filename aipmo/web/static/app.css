@@ -931,3 +931,91 @@ main.wide { max-width: 1240px; }
 .probe-step[data-ok="false"] .probe-mark { color: var(--fail); }
 .probe-id { min-width: 9em; font-weight: 600; }
 #integ-check { margin-bottom: 8px; min-height: var(--tap); }
+
+/* ---------- テンプレート検索・グループ化 / template search and grouping ---------- */
+.templates-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.templates-search {
+  flex: 1;
+  min-height: var(--tap);
+  padding: 0 10px;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+}
+.templates-search:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.industry-label {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .10em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 16px 0 5px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--rule);
+}
+
+/* 業界別カード左ボーダー / industry accent on card left edge */
+.card[data-industry="construction"]           { border-left: 3px solid #c17d3c; }
+.card[data-industry="consulting"]             { border-left: 3px solid var(--accent); }
+.card[data-industry="manufacturing"]          { border-left: 3px solid #7a6490; }
+.card[data-industry="legal"]                  { border-left: 3px solid #4a7c59; }
+.card[data-industry="financial_audit"]        { border-left: 3px solid #6b7cb5; }
+.card[data-industry="insurance"]              { border-left: 3px solid #5b8fa8; }
+.card[data-industry="marketing"]              { border-left: 3px solid #b05aa0; }
+.card[data-industry="customer_success"]       { border-left: 3px solid var(--ok); }
+.card[data-industry="nonprofit"]              { border-left: 3px solid #9c5522; }
+.card[data-industry="government_contracting"] { border-left: 3px solid #5a7c8a; }
+.card[data-industry="higher_education"]       { border-left: 3px solid #9b6b3a; }
+.card[data-industry="software"]               { border-left: 3px solid var(--accent); }
+
+/* スケジュール／手動トリガーの表示 / trigger display */
+.card-trigger {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.card-trigger.scheduled { color: var(--ok); }
+
+/* ステップ数ドット / step count dots */
+.card-steps {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 5px;
+  flex-wrap: wrap;
+}
+.step-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--rule);
+  flex: none;
+}
+.step-count-label {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+  margin-left: 2px;
+}
+
+/* 再実行ボタン / rerun button */
+.btn-rerun {
+  font-size: 11px;
+  padding: 0 10px;
+  min-height: 32px;
+  color: var(--accent);
+  border-color: var(--accent);
+  margin-top: 6px;
+}

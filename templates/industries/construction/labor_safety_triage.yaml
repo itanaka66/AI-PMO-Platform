@@ -1,0 +1,124 @@
+name: construction_labor_safety_triage
+version: "1"
+industry: construction
+description: |
+  労働安全衛生法に基づく法定点検・健康診断・安全教育の期限を確認し、
+  対応が必要なものだけを報告する。
+  期限を過ぎた法定点検は法令違反になるため、安全チャンネルへ単独・即時に通知する。
+  健康診断の未実施は従業員個人の健康と会社の義務の両面に関わるため別送する。
+  安全教育の未実施と安全委員会の未開催は担当者向けにまとめて報告する。
+
+trigger: "schedule:0 8 * * MON"
+
+params:
+  jira_project: SAFETY
+  safety_channel: "#safety"
+  compliance_channel: "#construction-compliance"
+  health_channel: "#construction-compliance"
+  # 法定点検を緊急とみなす残り日数
+  inspection_urgent_days: 30
+
+steps:
+  - id: items
+    adapter: jira
+    action: search
+    inputs:
+      jql: >-
+        project = "{{ params.jira_project }}"
+        AND statusCategory != Done
+        ORDER BY duedate ASC
+      limit: 50
+
+  - id: triage
+    llm:
+      profile: default
+      temperature: 0.0
+    prompt: labor_safety_triage_ja
+    inputs:
+      today: "{{ run.date }}"
+      inspection_urgent_days: "{{ params.inspection_urgent_days }}"
+      items: "{{ steps.items.output.items }}"
+    output_format: json
+    output_schema:
+      required: [inspection_overdue, inspection_due_soon, health_check_issue, training_required, internal]
+
+  # 法定点検の期限超過は即時の法令違反。安全チャンネルへ単独で送る。
+  # 建設機械・クレーン・足場などの特定自主検査が期限を過ぎると使用停止命令の
+  # 対象になりうる。工程への影響より法令遵守が先。
+  #
+  # An overdue statutory inspection is an immediate legal violation: equipment
+  # may face a stop-use order. This goes alone to the safety channel —
+  # schedule impact is secondary to compliance.
+  - id: notify_overdue
+    for_each: "{{ steps.triage.output.inspection_overdue }}"
+    as: item
+    adapter: slack
+    action: post_message
+    continue_on_error: true
+    inputs:
+      channel: "{{ params.safety_channel }}"
+      text: |
+        【法定点検・期限超過】{{ item.equipment_name }}（{{ item.issue_key }}）
+
+        点検の種類: {{ item.inspection_type }}
+        期限: {{ item.due_date }}（{{ item.days_overdue }} 日超過）
+        対象現場: {{ item.site_name }}
+
+        法定期限を過ぎています。該当機械・設備の使用可否を直ちに確認してください。
+
+  # 期限が近い法定点検は、まとめてコンプライアンス担当へ。
+  # 点検の手配には日程調整・外部業者の確保が必要で、当日では間に合わない。
+  #
+  # Upcoming inspections are batched for the compliance team: booking an
+  # external inspector takes lead time that same-day notice cannot cover.
+  - id: notify_due_soon
+    when: "{{ steps.triage.output.inspection_due_soon }}"
+    continue_on_error: true
+    adapter: slack
+    action: post_message
+    inputs:
+      channel: "{{ params.compliance_channel }}"
+      text: |
+        【法定点検】期限が近づいています ({{ run.date }})
+
+        {{ steps.triage.output.inspection_due_soon }}
+
+        点検の手配状況をご確認ください。外部業者への発注が必要な場合は
+        早めに連絡してください。
+
+  # 健康診断の未実施は従業員個人の問題と会社の義務の両方に関わる。
+  # 安全上の問題とは性質が異なるので、安全チャンネルではなく別送する。
+  #
+  # Health check failures involve both individual privacy and employer duties.
+  # They are routed separately from equipment-safety issues.
+  - id: notify_health
+    when: "{{ steps.triage.output.health_check_issue }}"
+    continue_on_error: true
+    adapter: slack
+    action: post_message
+    inputs:
+      channel: "{{ params.health_channel }}"
+      text: |
+        【健康診断】未実施または記録が未確認の対象者がいます ({{ run.date }})
+
+        {{ steps.triage.output.health_check_issue }}
+
+        法定の健康診断（年1回以上）を実施していない場合、会社の法的義務が
+        果たされていません。対象者への案内と実施スケジュールをご確認ください。
+
+  # 安全教育の未実施・安全委員会の未開催など、担当者の判断で動けるものは1通にまとめる。
+  - id: notify_internal
+    when: "{{ steps.triage.output.training_required or steps.triage.output.internal }}"
+    continue_on_error: true
+    adapter: slack
+    action: post_message
+    inputs:
+      channel: "{{ params.compliance_channel }}"
+      text: |
+        労働安全衛生法 — 対応が必要な事項 ({{ run.date }})
+
+        安全教育:
+        {{ steps.triage.output.training_required }}
+
+        その他:
+        {{ steps.triage.output.internal }}

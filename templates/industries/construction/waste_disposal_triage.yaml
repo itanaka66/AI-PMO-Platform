@@ -1,0 +1,127 @@
+name: construction_waste_disposal_triage
+version: "1"
+industry: construction
+description: |
+  廃棄物処理法に基づくマニフェスト・保管期限・許可更新・年次報告を確認し、
+  対応が必要なものだけを報告する。
+  保管期間の超過（60日超）は即時の法令違反のため単独・即時に通知する。
+  マニフェストの未回収（90日未回収）は都道府県への報告義務が発生するため別送する。
+  処理業者の許可期限切れは新規の委託ができなくなる前に報告する。
+  年次報告書（6月末期限）の準備状況は担当者向けにまとめて報告する。
+
+trigger: "schedule:0 8 * * MON"
+
+params:
+  jira_project: WASTE
+  urgent_channel: "#construction-urgent"
+  compliance_channel: "#construction-compliance"
+  # 処理業許可の期限を緊急とみなす残り日数
+  permit_urgent_days: 60
+
+steps:
+  - id: items
+    adapter: jira
+    action: search
+    inputs:
+      jql: >-
+        project = "{{ params.jira_project }}"
+        AND statusCategory != Done
+        ORDER BY duedate ASC
+      limit: 50
+
+  - id: triage
+    llm:
+      profile: default
+      temperature: 0.0
+    prompt: waste_disposal_triage_ja
+    inputs:
+      today: "{{ run.date }}"
+      permit_urgent_days: "{{ params.permit_urgent_days }}"
+      items: "{{ steps.items.output.items }}"
+    output_format: json
+    output_schema:
+      required: [storage_overdue, manifest_overdue, permit_expiring, report_due, internal]
+
+  # 保管期間の超過（60日超）は即時の法令違反。現地の対応が必要なため単独で送る。
+  # 建設廃棄物の場合は元請業者も連帯して責任を負う可能性がある。
+  #
+  # Storage beyond 60 days is an immediate violation. The prime contractor may
+  # share liability, so this is sent alone and immediately.
+  - id: notify_storage
+    for_each: "{{ steps.triage.output.storage_overdue }}"
+    as: item
+    adapter: slack
+    action: post_message
+    continue_on_error: true
+    inputs:
+      channel: "{{ params.urgent_channel }}"
+      text: |
+        【廃棄物保管超過】保管期限を超えています（{{ item.issue_key }}）
+
+        廃棄物の種類: {{ item.waste_type }}
+        保管場所: {{ item.location }}
+        搬入日: {{ item.storage_start_date }}（{{ item.days_stored }} 日経過）
+
+        廃棄物処理法の保管基準（60日以内）を超過しています。
+        速やかに処理業者へ収集・運搬を依頼してください。
+
+  # マニフェストの未回収は90日を超えると都道府県への報告義務が発生する。
+  # 担当者ではなくコンプライアンス担当へ。個別の収集運搬業者への催促だけでは
+  # 義務を果たせないため、報告が必要かどうかの判断が必要。
+  #
+  # A manifest unreturned past 90 days triggers a prefectural reporting duty.
+  # Route to compliance — chasing the hauler alone does not satisfy the
+  # obligation; someone must decide whether to file a report.
+  - id: notify_manifest
+    when: "{{ steps.triage.output.manifest_overdue }}"
+    continue_on_error: true
+    adapter: slack
+    action: post_message
+    inputs:
+      channel: "{{ params.compliance_channel }}"
+      text: |
+        【マニフェスト未回収】都道府県への報告義務が発生している可能性があります ({{ run.date }})
+
+        {{ steps.triage.output.manifest_overdue }}
+
+        マニフェスト（産業廃棄物管理票）の最終確認欄（E票）が90日以内に
+        返送されていません。都道府県への報告が必要か確認してください。
+        担当者の手を離れている可能性があります。
+
+  # 処理業者の許可期限切れは、その業者への新規委託ができなくなる。
+  # 既存の委託契約の見直しが必要になる場合がある。
+  #
+  # An expired hauler permit bars new waste-disposal contracts with that
+  # contractor. Existing contracts may need to be reviewed.
+  - id: notify_permit
+    when: "{{ steps.triage.output.permit_expiring }}"
+    continue_on_error: true
+    adapter: slack
+    action: post_message
+    inputs:
+      channel: "{{ params.compliance_channel }}"
+      text: |
+        【処理業許可】委託先の許可期限が近づいています ({{ run.date }})
+
+        {{ steps.triage.output.permit_expiring }}
+
+        許可が失効した業者への廃棄物処理委託は法令違反になります。
+        許可の更新状況を委託先に確認してください。
+
+  # 年次報告書（産業廃棄物管理票交付等状況報告）の期限（6月末）や
+  # 委託契約の更新など、担当者の判断で動けるものはまとめて1通にする。
+  - id: notify_internal
+    when: "{{ steps.triage.output.report_due or steps.triage.output.internal }}"
+    continue_on_error: true
+    adapter: slack
+    action: post_message
+    inputs:
+      channel: "{{ params.compliance_channel }}"
+      text: |
+        廃棄物処理法 — 対応が必要な事項 ({{ run.date }})
+
+        年次報告・期限事項:
+        {{ steps.triage.output.report_due }}
+
+        その他:
+        {{ steps.triage.output.internal }}
