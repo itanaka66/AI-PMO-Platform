@@ -231,6 +231,61 @@
       padding: 14px 16px;
     }
     #plan-text { font-size: 14px; line-height: 1.8; white-space: pre-wrap; }
+
+    /* ---- schedule / mode bar ---- */
+    #schedule-bar {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+    }
+    #next-scrum-info { flex: 1; }
+    .ns-lbl { font-size: 11px; color: var(--muted); }
+    .ns-date { font-weight: 600; margin-left: 6px; }
+    #mode-toggle {
+      display: flex;
+      background: var(--bg);
+      border: 1px solid var(--rule);
+      border-radius: 6px;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .mode-btn {
+      padding: 5px 11px;
+      font-size: 12px;
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      color: var(--muted);
+      transition: background .15s, color .15s;
+    }
+    .mode-btn.active { background: var(--accent); color: #fff; }
+
+    /* ---- minutes panel (人間 PMO モード) ---- */
+    #minutes-panel {
+      display: none;
+      background: var(--surface);
+      border: 1.5px solid var(--accent);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      animation: fadeIn .2s ease;
+    }
+    #minutes-panel textarea {
+      width: 100%;
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+      padding: 8px;
+      font-size: 14px;
+      font-family: inherit;
+      resize: vertical;
+      min-height: 120px;
+      box-sizing: border-box;
+    }
+    #minutes-panel textarea:focus { border-color: var(--accent); outline: none; }
   </style>
 </head>
 <body>
@@ -253,6 +308,18 @@
 
   <div style="display:flex; flex-direction:column; gap:var(--gap);">
     <div id="error-box"></div>
+
+    <!-- スケジュール・ホストモード切替バー -->
+    <div id="schedule-bar">
+      <div id="next-scrum-info">
+        <span class="ns-lbl">次回スクラム</span>
+        <span class="ns-date" id="next-scrum-date">読み込み中…</span>
+      </div>
+      <div id="mode-toggle">
+        <button class="mode-btn active" data-mode="ai"    onclick="setHostMode('ai')">🤖 AI PMO</button>
+        <button class="mode-btn"        data-mode="human" onclick="setHostMode('human')">👤 人間 PMO</button>
+      </div>
+    </div>
 
     <div id="progress-card">
       <div class="pct-ring" id="pct-text">－%</div>
@@ -285,6 +352,16 @@
       <div id="changes-list"></div>
     </div>
 
+    <!-- 人間 PMO モード: 議事録入力パネル -->
+    <div id="minutes-panel">
+      <div style="font-size:12px;font-weight:600;color:var(--accent);text-transform:uppercase;letter-spacing:.05em;margin-bottom:6px">議事録を入力</div>
+      <p style="font-size:12px;color:var(--muted);margin-bottom:8px">スクラムの内容をテキストで入力してください。AI PMO が WBS に反映し、明日のアクションを準備します。</p>
+      <textarea id="minutes-input" placeholder="例: 田中：API設計は本日完了。DB設計に着手します。ブロッカーなし。&#10;佐藤：画面設計80%完了。認証画面が仕様待ちでブロック中。&#10;鈴木：テスト設計は来週から開始予定。"></textarea>
+      <div style="display:flex;justify-content:flex-end;margin-top:8px">
+        <button class="update-btn update-btn-submit" onclick="submitMinutes()">WBS に反映して明日の準備</button>
+      </div>
+    </div>
+
     <div id="agenda"></div>
 
     <!-- AI PMO 翌日アクション -->
@@ -302,6 +379,78 @@ const PRESENTER_MODULE_URL = "https://cdn.perxona.ai/presenter/latest/presenter.
 
 let agenda = null;
 let presenterReady = false;
+let _hostMode = "ai";
+let _schedule = null;
+
+/* ---- スケジュール / ホストモード ---- */
+async function loadSchedule() {
+  try {
+    const r = await fetch("/api/scrum/schedule");
+    if (!r.ok) return;
+    _schedule = await r.json();
+    _hostMode = _schedule.config?.host_mode || "ai";
+    applyHostMode();
+    const dateEl = document.getElementById("next-scrum-date");
+    if (dateEl && _schedule.next_scrum_date_ja) {
+      dateEl.textContent = _schedule.next_scrum_date_ja + " " + (_schedule.next_scrum_time || "09:00");
+    }
+  } catch (e) {
+    console.warn("schedule load failed:", e);
+  }
+}
+
+function applyHostMode() {
+  document.querySelectorAll(".mode-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.mode === _hostMode);
+  });
+  const isHuman = _hostMode === "human";
+  document.getElementById("avatar-col").style.display = isHuman ? "none" : "";
+  document.getElementById("minutes-panel").style.display = isHuman ? "" : "none";
+  const btn = document.getElementById("start-btn");
+  if (btn && !btn.classList.contains("running")) {
+    btn.textContent = isHuman ? "📝 議事録を送信" : "▶ デイリースクラムを開始";
+  }
+}
+
+window.setHostMode = async function(mode) {
+  _hostMode = mode;
+  applyHostMode();
+  try {
+    await fetch("/api/scrum/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ host_mode: mode }),
+    });
+  } catch (e) { /* ignore */ }
+};
+
+window.submitMinutes = async function() {
+  const text = document.getElementById("minutes-input").value.trim();
+  if (!text) return;
+  const btn = document.getElementById("start-btn");
+  btn.disabled = true;
+  btn.textContent = "解析中…";
+  try {
+    const r = await fetch("/api/scrum/minutes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, date: agenda?.date }),
+    });
+    if (!r.ok) throw new Error(await r.text());
+    const data = await r.json();
+    showChanges(data.changes || []);
+    if (data.next_actions) {
+      document.getElementById("plan-text").textContent = data.next_actions;
+      document.getElementById("plan-panel").style.display = "";
+    }
+    btn.textContent = "✓ 完了";
+    btn.style.background = "var(--ok)";
+  } catch (e) {
+    showError("議事録の処理に失敗しました: " + e.message);
+    btn.disabled = false;
+    btn.textContent = "📝 議事録を送信";
+  }
+};
 
 /* ---- init ---- */
 async function loadAgenda() {
@@ -514,6 +663,7 @@ async function runAnalysis() {
 
 /* ---- Main scrum flow ---- */
 window.startScrum = async function() {
+  if (_hostMode === "human") { return submitMinutes(); }
   const btn = document.getElementById("start-btn");
   if (!agenda) { showError("アジェンダが読み込まれていません。"); return; }
 
@@ -622,6 +772,7 @@ async function initTeams() {
 }
 
 /* ---- boot ---- */
+loadSchedule();
 loadAgenda();
 initPresenter();
 initTeams();

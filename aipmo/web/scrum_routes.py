@@ -220,6 +220,117 @@ def mount_scrum_routes(
         logger.info("scrum analysis stored for %s", today)
         return {"next_actions": next_actions, "stored": True}
 
+    @app.get("/api/scrum/schedule")
+    def scrum_schedule() -> dict[str, Any]:
+        """営業日カレンダーに基づくスクラム開催スケジュールを返す。"""
+        from ..business_calendar import (
+            format_date_ja,
+            load_config,
+            next_business_day,
+            upcoming_scrum_dates,
+        )
+        from datetime import date as _date
+
+        config_path = wbs_view[0].parent / "scrum_config.json" if wbs_view else None
+        config = load_config(config_path) if config_path else dict(
+            {"scrum_time": "09:00", "extra_holidays": [], "host_mode": "ai"}
+        )
+
+        today = _date.today()
+        extra = config.get("extra_holidays") or []
+        next_date = next_business_day(today, extra)
+        upcoming = upcoming_scrum_dates(10, today, extra)
+
+        return {
+            "today": str(today),
+            "next_scrum_date": str(next_date),
+            "next_scrum_date_ja": format_date_ja(next_date),
+            "next_scrum_time": config.get("scrum_time", "09:00"),
+            "upcoming": [str(d) for d in upcoming],
+            "config": config,
+        }
+
+    @app.post("/api/scrum/config")
+    async def scrum_config_update(body: dict[str, Any] = {}) -> dict[str, Any]:
+        """スクラム設定（開催時刻・ホストモード・追加休日）を更新する。"""
+        from ..business_calendar import load_config, save_config
+
+        if wbs_view is None:
+            return {"ok": False, "detail": "WBS 未設定"}
+
+        config_path = wbs_view[0].parent / "scrum_config.json"
+        config = load_config(config_path)
+
+        if "scrum_time" in body:
+            config["scrum_time"] = str(body["scrum_time"])
+        if "host_mode" in body and body["host_mode"] in ("ai", "human"):
+            config["host_mode"] = body["host_mode"]
+        if "extra_holidays" in body:
+            config["extra_holidays"] = [str(d) for d in body.get("extra_holidays", [])]
+
+        save_config(config_path, config)
+        return {"ok": True, "config": config}
+
+    @app.post("/api/scrum/minutes")
+    async def scrum_minutes(body: dict[str, Any] = {}) -> dict[str, Any]:
+        """人間 PMO 主催スクラムの議事録テキストを WBS に反映し翌日アクションを生成する。"""
+        from ..scrum_updater import UpdateResult, apply_changes_to_yaml, build_next_actions, parse_member_update
+        from ..wbs import WbsError
+        from ..wbs import load_wbs as _load
+        from datetime import date as _date
+
+        text = str(body.get("text", "")).strip()
+        date_str = str(body.get("date", str(_date.today())))
+
+        if not text:
+            return {"changes": [], "next_actions": "", "ok": False, "detail": "テキストが空です"}
+        if wbs_view is None:
+            return {"changes": [], "next_actions": "", "ok": False, "detail": "WBS 未設定"}
+
+        file_path, _root = wbs_view
+        try:
+            wbs, _ = _load(file_path)
+        except WbsError:
+            raise HTTPException(status_code=503, detail="WBS を読み込めません")
+
+        result = parse_member_update("議事録", text, wbs.roots)
+
+        change_log: list[dict] = []
+        if result.changes:
+            change_log = apply_changes_to_yaml(file_path, result.changes)
+            if pmo_ledger is not None and ledger_present_fn(pmo_ledger):
+                store = open_store_fn(pmo_ledger, sync=False)
+                try:
+                    store.side.append(decisions_key, json.dumps({
+                        "at":      datetime.now(timezone.utc).isoformat(),
+                        "kind":    "human_scrum_minutes",
+                        "date":    date_str,
+                        "changes": change_log,
+                    }, ensure_ascii=False))
+                finally:
+                    release_fn(store)
+
+        wbs2, _ = _load(file_path)
+        today_updates = [UpdateResult(member="議事録", text=text, changes=result.changes)]
+        next_actions = build_next_actions(wbs2.roots, today_updates, _date.today())
+
+        plan_file = file_path.parent / "scrum_plan.json"
+        try:
+            plan_file.write_text(
+                json.dumps({"date": date_str, "next_actions": next_actions},
+                           ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            logger.warning("scrum_plan.json 書き込み失敗: %s", exc)
+
+        return {
+            "changes":      change_log,
+            "next_actions": next_actions,
+            "summary":      result.summary,
+            "ok":           True,
+        }
+
     @app.post("/api/scrum/complete")
     def scrum_complete(body: dict[str, Any] = {}) -> dict[str, Any]:
         """デイリースクラム完了を DECISIONS ログに記録する。"""
