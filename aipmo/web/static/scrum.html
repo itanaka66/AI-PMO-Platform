@@ -286,6 +286,64 @@
       box-sizing: border-box;
     }
     #minutes-panel textarea:focus { border-color: var(--accent); outline: none; }
+
+    /* ---- voice input ---- */
+    #voice-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+      flex-wrap: wrap;
+    }
+    .lang-toggle {
+      display: flex;
+      background: var(--bg);
+      border: 1px solid var(--rule);
+      border-radius: 6px;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .lang-btn {
+      padding: 5px 10px;
+      font-size: 12px;
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      color: var(--muted);
+      transition: background .15s, color .15s;
+    }
+    .lang-btn.active { background: var(--accent); color: #fff; }
+    #voice-btn {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 13px;
+      border-radius: var(--radius);
+      font-size: 13px;
+      cursor: pointer;
+      border: 1px solid var(--rule);
+      background: var(--surface);
+      color: var(--text);
+      transition: background .15s;
+      flex-shrink: 0;
+    }
+    #voice-btn:disabled { opacity: .45; cursor: default; }
+    #voice-btn.recording {
+      background: #c50f1f;
+      color: #fff;
+      border-color: #c50f1f;
+      animation: pulse-rec 1.2s ease-in-out infinite;
+    }
+    @keyframes pulse-rec { 0%,100%{opacity:1} 50%{opacity:.7} }
+    #voice-status { font-size: 11px; color: var(--muted); flex: 1; min-width: 0; }
+    #voice-interim {
+      font-size: 12px;
+      color: var(--accent);
+      font-style: italic;
+      min-height: 1.4em;
+      margin-top: 4px;
+      padding: 0 2px;
+    }
   </style>
 </head>
 <body>
@@ -357,6 +415,16 @@
       <div style="font-size:12px;font-weight:600;color:var(--accent);text-transform:uppercase;letter-spacing:.05em;margin-bottom:6px">議事録を入力</div>
       <p style="font-size:12px;color:var(--muted);margin-bottom:8px">スクラムの内容をテキストで入力してください。AI PMO が WBS に反映し、明日のアクションを準備します。</p>
       <textarea id="minutes-input" placeholder="例: 田中：API設計は本日完了。DB設計に着手します。ブロッカーなし。&#10;佐藤：画面設計80%完了。認証画面が仕様待ちでブロック中。&#10;鈴木：テスト設計は来週から開始予定。"></textarea>
+      <!-- 音声入力コントロール -->
+      <div id="voice-controls">
+        <div class="lang-toggle">
+          <button class="lang-btn active" data-lang="ja-JP" onclick="setVoiceLang('ja-JP')">🇯🇵 日本語</button>
+          <button class="lang-btn"        data-lang="en-US" onclick="setVoiceLang('en-US')">🇺🇸 English</button>
+        </div>
+        <button id="voice-btn" onclick="toggleVoice()">🎤 音声入力</button>
+        <span id="voice-status">マイクボタンで音声入力を開始</span>
+      </div>
+      <div id="voice-interim"></div>
       <div style="display:flex;justify-content:flex-end;margin-top:8px">
         <button class="update-btn update-btn-submit" onclick="submitMinutes()">WBS に反映して明日の準備</button>
       </div>
@@ -381,6 +449,95 @@ let agenda = null;
 let presenterReady = false;
 let _hostMode = "ai";
 let _schedule = null;
+
+/* ---- 音声認識 (Web Speech API) ---- */
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+let _recognition = null;
+let _voiceLang   = "ja-JP";
+let _isRecording = false;
+
+function initVoice() {
+  const btn    = document.getElementById("voice-btn");
+  const status = document.getElementById("voice-status");
+  if (!SpeechRec) {
+    if (btn)    { btn.disabled = true; btn.title = "このブラウザは音声認識に対応していません"; }
+    if (status) status.textContent = "音声認識非対応 (Chrome/Edge を推奨)";
+  }
+}
+
+window.setVoiceLang = function(lang) {
+  _voiceLang = lang;
+  document.querySelectorAll(".lang-btn").forEach(b => {
+    b.classList.toggle("active", b.dataset.lang === lang);
+  });
+  if (_isRecording) { stopVoice(); startVoice(); }
+};
+
+function startVoice() {
+  if (!SpeechRec) return;
+  _recognition = new SpeechRec();
+  _recognition.lang            = _voiceLang;
+  _recognition.continuous      = true;
+  _recognition.interimResults  = true;
+  _recognition.maxAlternatives = 1;
+
+  _recognition.onresult = e => {
+    let interim = "", finalText = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const t = e.results[i][0].transcript;
+      if (e.results[i].isFinal) finalText += t;
+      else                       interim   += t;
+    }
+    document.getElementById("voice-interim").textContent = interim;
+    if (finalText) {
+      const ta  = document.getElementById("minutes-input");
+      const sep = ta.value && !ta.value.endsWith("\n") ? "\n" : "";
+      ta.value += sep + finalText;
+      document.getElementById("voice-interim").textContent = "";
+    }
+  };
+
+  _recognition.onerror = e => {
+    if (e.error === "not-allowed") {
+      document.getElementById("voice-status").textContent = "マイクの許可が必要です";
+      stopVoice();
+    } else if (e.error !== "no-speech" && e.error !== "aborted") {
+      document.getElementById("voice-status").textContent = "エラー: " + e.error;
+    }
+  };
+
+  _recognition.onend = () => {
+    if (_isRecording) {
+      try { _recognition.start(); } catch (_) { /* rapid restart guard */ }
+    }
+  };
+
+  _recognition.start();
+  _isRecording = true;
+  const btn = document.getElementById("voice-btn");
+  btn.textContent = "⏹ 停止";
+  btn.classList.add("recording");
+  document.getElementById("voice-status").textContent =
+    (_voiceLang === "ja-JP" ? "日本語" : "English") + " 認識中… 話しかけてください";
+}
+
+function stopVoice() {
+  _isRecording = false;
+  if (_recognition) {
+    try { _recognition.stop(); } catch (_) {}
+    _recognition = null;
+  }
+  const btn = document.getElementById("voice-btn");
+  if (btn) { btn.textContent = "🎤 音声入力"; btn.classList.remove("recording"); }
+  const st = document.getElementById("voice-status");
+  if (st) st.textContent = "マイクボタンで音声入力を開始";
+  const iv = document.getElementById("voice-interim");
+  if (iv) iv.textContent = "";
+}
+
+window.toggleVoice = function() {
+  if (_isRecording) stopVoice(); else startVoice();
+};
 
 /* ---- スケジュール / ホストモード ---- */
 async function loadSchedule() {
@@ -425,6 +582,7 @@ window.setHostMode = async function(mode) {
 };
 
 window.submitMinutes = async function() {
+  if (_isRecording) stopVoice();
   const text = document.getElementById("minutes-input").value.trim();
   if (!text) return;
   const btn = document.getElementById("start-btn");
@@ -776,6 +934,7 @@ loadSchedule();
 loadAgenda();
 initPresenter();
 initTeams();
+initVoice();
 </script>
 </body>
 </html>
