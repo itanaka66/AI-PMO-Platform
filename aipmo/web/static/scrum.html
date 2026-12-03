@@ -239,10 +239,61 @@
       border-radius: var(--radius);
       padding: 10px 14px;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 10px;
       font-size: 13px;
     }
+    /* ---- meeting platform row ---- */
+    #meeting-row {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--rule);
+      flex-wrap: wrap;
+    }
+    #platform-btns { display: flex; gap: 4px; }
+    .plat-btn {
+      padding: 4px 11px;
+      font-size: 12px;
+      border: 1px solid var(--rule);
+      border-radius: 5px;
+      cursor: pointer;
+      background: var(--surface);
+      color: var(--muted);
+      font-weight: 500;
+      transition: background .15s, color .15s, border-color .15s;
+    }
+    .plat-btn[data-plat="zoom"].active  { background:#2d8cff; color:#fff; border-color:#2d8cff; }
+    .plat-btn[data-plat="meet"].active  { background:#1a73e8; color:#fff; border-color:#1a73e8; }
+    .plat-btn[data-plat="webex"].active { background:#05b5e4; color:#fff; border-color:#05b5e4; }
+    #meeting-url-in {
+      flex: 1; min-width: 160px;
+      border: 1px solid var(--rule); border-radius: 4px;
+      padding: 5px 8px; font-size: 12px;
+      background: var(--bg); color: var(--text);
+    }
+    #meeting-url-in:focus { outline: none; border-color: var(--accent); }
+    #join-btn {
+      padding: 5px 13px; font-size: 12px; border-radius: 5px;
+      font-weight: 600; color: #fff; text-decoration: none;
+      display: none; flex-shrink: 0; border: none; cursor: pointer;
+    }
+    /* ---- transcript import ---- */
+    #transcript-import {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      padding: 8px 10px; margin-bottom: 8px;
+      background: var(--bg);
+      border: 1.5px dashed var(--rule);
+      border-radius: var(--radius);
+      font-size: 12px; color: var(--muted);
+      transition: border-color .15s, background .15s;
+    }
+    #transcript-import.drag-over { border-color: var(--accent); background: #eef2ff; }
+    .import-label { cursor: pointer; color: var(--accent); font-weight: 500; }
+    .import-label:hover { text-decoration: underline; }
     #next-scrum-info { flex: 1; }
     .ns-lbl { font-size: 11px; color: var(--muted); }
     .ns-date { font-weight: 600; margin-left: 6px; }
@@ -377,6 +428,18 @@
         <button class="mode-btn active" data-mode="ai"    onclick="setHostMode('ai')">🤖 AI PMO</button>
         <button class="mode-btn"        data-mode="human" onclick="setHostMode('human')">👤 人間 PMO</button>
       </div>
+      <!-- 会議プラットフォーム行 -->
+      <div id="meeting-row">
+        <div id="platform-btns">
+          <button class="plat-btn" data-plat="zoom"  onclick="setPlatform('zoom')">Zoom</button>
+          <button class="plat-btn" data-plat="meet"  onclick="setPlatform('meet')">Meet</button>
+          <button class="plat-btn" data-plat="webex" onclick="setPlatform('webex')">Webex</button>
+        </div>
+        <input id="meeting-url-in" type="url" placeholder="会議 URL を貼り付けて Enter"
+               onkeydown="if(event.key==='Enter')saveMeetingUrl(this.value)"
+               onblur="saveMeetingUrl(this.value)">
+        <a id="join-btn" href="#" target="_blank" rel="noopener">会議に参加 →</a>
+      </div>
     </div>
 
     <div id="progress-card">
@@ -413,7 +476,20 @@
     <!-- 人間 PMO モード: 議事録入力パネル -->
     <div id="minutes-panel">
       <div style="font-size:12px;font-weight:600;color:var(--accent);text-transform:uppercase;letter-spacing:.05em;margin-bottom:6px">議事録を入力</div>
-      <p style="font-size:12px;color:var(--muted);margin-bottom:8px">スクラムの内容をテキストで入力してください。AI PMO が WBS に反映し、明日のアクションを準備します。</p>
+      <p style="font-size:12px;color:var(--muted);margin-bottom:8px">スクラムの内容をテキストで入力するか、音声で話すか、文字起こしファイルをインポートしてください。</p>
+      <!-- 文字起こしインポート (Zoom / Meet / Webex) -->
+      <div id="transcript-import"
+           ondrop="handleDrop(event)" ondragover="event.preventDefault();this.classList.add('drag-over')"
+           ondragleave="this.classList.remove('drag-over')">
+        <span>📄 文字起こしをドロップ</span>
+        <span style="color:var(--rule)">|</span>
+        <label class="import-label">
+          ファイルを選択
+          <input type="file" accept=".vtt,.txt,.srt" style="display:none" onchange="handleFileInput(event)">
+        </label>
+        <span style="color:var(--rule)">|</span>
+        <span style="font-size:11px">Zoom・Meet・Webex の .vtt / .txt に対応</span>
+      </div>
       <textarea id="minutes-input" placeholder="例: 田中：API設計は本日完了。DB設計に着手します。ブロッカーなし。&#10;佐藤：画面設計80%完了。認証画面が仕様待ちでブロック中。&#10;鈴木：テスト設計は来週から開始予定。"></textarea>
       <!-- 音声入力コントロール -->
       <div id="voice-controls">
@@ -447,8 +523,137 @@ const PRESENTER_MODULE_URL = "https://cdn.perxona.ai/presenter/latest/presenter.
 
 let agenda = null;
 let presenterReady = false;
-let _hostMode = "ai";
-let _schedule = null;
+let _hostMode    = "ai";
+let _schedule    = null;
+let _platform    = null;   // "zoom" | "meet" | "webex" | null
+let _meetingUrl  = "";
+
+/* ---- 会議プラットフォーム連携 ---- */
+const PLATFORM_INFO = {
+  zoom:  { label: "Zoom",  color: "#2d8cff" },
+  meet:  { label: "Meet",  color: "#1a73e8" },
+  webex: { label: "Webex", color: "#05b5e4" },
+};
+
+function applyMeetingConfig() {
+  if (!_schedule) return;
+  const cfg = _schedule.config || {};
+  _platform   = cfg.meeting_platform || null;
+  _meetingUrl = cfg.meeting_url || "";
+  document.querySelectorAll(".plat-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.plat === _platform);
+  });
+  const urlIn = document.getElementById("meeting-url-in");
+  if (urlIn) urlIn.value = _meetingUrl;
+  _updateJoinBtn();
+}
+
+function _updateJoinBtn() {
+  const btn = document.getElementById("join-btn");
+  if (!btn) return;
+  if (_platform && _meetingUrl) {
+    btn.style.display = "";
+    btn.href = _meetingUrl;
+    const info = PLATFORM_INFO[_platform] || {};
+    btn.style.background = info.color || "#6264a7";
+    btn.textContent = (info.label || _platform) + " に参加 →";
+  } else {
+    btn.style.display = "none";
+  }
+}
+
+window.setPlatform = function(plat) {
+  _platform = plat;
+  document.querySelectorAll(".plat-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.plat === plat);
+  });
+  _updateJoinBtn();
+  _saveMeetingCfg();
+};
+
+window.saveMeetingUrl = function(url) {
+  if (url === _meetingUrl) return;
+  _meetingUrl = url;
+  _updateJoinBtn();
+  _saveMeetingCfg();
+};
+
+async function _saveMeetingCfg() {
+  try {
+    await fetch("/api/scrum/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ meeting_platform: _platform, meeting_url: _meetingUrl }),
+    });
+  } catch (e) { /* ignore */ }
+}
+
+/* ---- 文字起こしインポート (VTT / TXT: Zoom・Meet・Webex) ---- */
+function _parseVTT(text) {
+  const result = [];
+  for (const block of text.split(/\n{2,}/)) {
+    const lines = block.trim().split("\n").filter(l =>
+      l && !l.startsWith("WEBVTT") && !/^\d+$/.test(l) && !/\d{2}:\d{2}:\d{2}.*-->/.test(l)
+    );
+    lines.forEach(l => {
+      const m = l.match(/^<v ([^>]+)>(.*)/);
+      result.push(m ? `${m[1]}：${m[2]}` : l);
+    });
+  }
+  return result.filter(Boolean).join("\n");
+}
+
+function _parseStructuredTxt(text) {
+  // Zoom TXT: "HH:MM:SS Speaker\n  text" / Meet TXT: "Speaker\nHH:MM–HH:MM\ntext"
+  const lines = text.split("\n");
+  const result = [];
+  let spk = null;
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t) continue;
+    if (/\d{1,2}:\d{2}.*[-–—].*\d{1,2}:\d{2}/.test(t)) continue;  // time range
+    const withTs = t.match(/^(\d{1,2}:\d{2}(?::\d{2})?)\s+(.+)/);
+    if (withTs) { spk = withTs[2].trim(); continue; }
+    if (t.length < 50 && !/[。、？！：:]/.test(t)) { spk = t; continue; }
+    result.push(spk ? `${spk}：${t}` : t);
+    spk = null;
+  }
+  return result.join("\n");
+}
+
+function _parseTranscript(raw) {
+  const text = raw.trim();
+  if (text.startsWith("WEBVTT")) return _parseVTT(text);
+  if ((text.match(/\d{2}:\d{2}:\d{2}/g) || []).length > 2) return _parseStructuredTxt(text);
+  return text;
+}
+
+function _importText(raw) {
+  const parsed = _parseTranscript(raw);
+  const ta = document.getElementById("minutes-input");
+  const sep = ta.value && !ta.value.endsWith("\n") ? "\n---\n" : "";
+  ta.value += sep + parsed;
+  ta.scrollTop = ta.scrollHeight;
+  document.getElementById("transcript-import").classList.remove("drag-over");
+}
+
+window.handleFileInput = function(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = ev => _importText(ev.target.result);
+  reader.readAsText(file, "UTF-8");
+  e.target.value = "";
+};
+
+window.handleDrop = function(e) {
+  e.preventDefault();
+  const file = e.dataTransfer.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = ev => _importText(ev.target.result);
+  reader.readAsText(file, "UTF-8");
+};
 
 /* ---- 音声認識 (Web Speech API) ---- */
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -547,6 +752,7 @@ async function loadSchedule() {
     _schedule = await r.json();
     _hostMode = _schedule.config?.host_mode || "ai";
     applyHostMode();
+    applyMeetingConfig();
     const dateEl = document.getElementById("next-scrum-date");
     if (dateEl && _schedule.next_scrum_date_ja) {
       dateEl.textContent = _schedule.next_scrum_date_ja + " " + (_schedule.next_scrum_time || "09:00");
